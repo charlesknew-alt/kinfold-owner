@@ -1055,6 +1055,12 @@
         url = url.replace(/([?&])v=[^&]*/g, '$1').replace(/\?&/, '?').replace(/[?&]$/, '');
         url = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + Date.now();
       }
+      // Staff Hub is Apps Script HTML — browsers often keep the previous iframe
+      // document. Bust on every open so clasp deploys show immediately.
+      if (system === 'staffhub' || /script\.google\.com\/macros\/s\//.test(url)) {
+        url = url.replace(/([?&])v=[^&]*/g, '$1').replace(/\?&/, '?').replace(/[?&]$/, '');
+        url = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'v=' + Date.now();
+      }
       if (sessionRole === 'owner') url = withOwnerShell(url);
       else url = stripOwnerShell(url);
       if (system === 'menus-eightbells' && sessionRole === 'eightbells') url = withStaffMenus(url);
