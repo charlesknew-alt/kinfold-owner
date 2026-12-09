@@ -56,6 +56,13 @@ assert(sample.indexOf('Device name') !== -1 && sample.indexOf('Device ID') !== -
 
 assert(html.indexOf('function withOwnerShell') !== -1, 'owner iframe helper kept');
 assert(html.indexOf('function stripOwnerShell') !== -1, 'manager iframe strips shell=owner');
+assert(html.indexOf("system === 'staffhub'") !== -1 &&
+  html.indexOf('script.google.com/macros/s/') !== -1 &&
+  /staffhub[\s\S]*Date\.now\(\)/.test(html),
+  'Staff Hub Apps Script iframe gets a cache-bust v= on every open');
+var staffHubUrl = extract('staffhub');
+assert(staffHubUrl.indexOf('AKfycbwcE86RmdBYqgYESAjENcMmrBDW4UZjg9NnpSOnYxnSdwdc1IoRmJUgH900qnEp_ov7') !== -1,
+  'Staff Hub opens the clasp Cloud deploy exec URL');
 assert(html.indexOf('function withStaffMenus') !== -1 && html.indexOf('mode=staff') !== -1,
   'Eight Bells manager Menus get mode=staff');
 assert(html.indexOf('id="managerHomeEb"') !== -1 && html.indexOf('id="managerHomeWm"') !== -1,
