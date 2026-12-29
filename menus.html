@@ -444,6 +444,41 @@
     .dish-row .name { font-weight: 700; font-size: 15px; }
     .dish-row .meta { font-size: 13px; color: var(--ink-soft); margin-top: 2px; }
     .dish-row .tag { color: var(--green); font-style: italic; font-size: 13px; }
+    .dish-row.dish-row-no-price {
+      background: #f8ebe3;
+      border: 1px solid #c46a4a;
+      border-radius: 10px;
+      padding: 12px 10px;
+      margin: 4px 0;
+      box-shadow: inset 3px 0 0 #c46a4a;
+    }
+    .dish-row .price-missing-flag {
+      display: inline-block;
+      margin-left: 8px;
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      color: #8a3d28;
+      vertical-align: middle;
+    }
+    .price-block-banner {
+      background: #f8ebe3;
+      border: 1px solid #c46a4a;
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin: 0 0 14px;
+      color: #5a2a2a;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .price-block-banner strong { font-weight: 700; }
+    .price-block-banner ul {
+      margin: 8px 0 0;
+      padding-left: 1.2em;
+    }
+    .price-block-banner li { margin: 2px 0; }
     .dish-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
     .dish-actions .dish-del { color: #8a3d28; white-space: nowrap; }
     .dish-row select.section-pick, .form-card select#section {
@@ -553,9 +588,9 @@
     <div id="editor"></div>
   </main>
   <script src="apps-script/menu-ai/MenuPublish.js?v=20261122-venue-isolation"></script>
-  <script src="apps-script/menu-ai/MenusSyncLogic.js?v=20261127-save-speed-wm-email"></script>
+  <script src="apps-script/menu-ai/MenusSyncLogic.js?v=20261229-require-prices"></script>
   <script src="menus.js?v=20261122-venue-isolation"></script>
-  <script src="menus-print.js?v=20261127-save-speed-wm-email"></script>
+  <script src="menus-print.js?v=20261229-require-prices"></script>
   <script src="menus-ingest.js?v=20261122-venue-isolation"></script>
   <script>
     if (window.parent !== window) document.documentElement.classList.add('iframed');
@@ -1099,10 +1134,13 @@
 
     function buildMenuSavePayload_(targetId) {
       var extras = currentExtrasState();
+      var menu = EBMenus.menuById(targetId) || {};
       return {
         action: 'saveMenuState',
         venue: menuVenue,
         menuId: targetId,
+        menuKind: menu.kind || '',
+        menuName: menu.name || '',
         expectedVersion: Number(menuVersions[targetId]) || 0,
         dishes: book[targetId] || [],
         meta: metaBook[targetId] || {},
@@ -1115,6 +1153,103 @@
         extraMenus: (extras && extras.menus) || [],
         extraSections: (extras && extras.sections) || []
       };
+    }
+
+    /** Shared price-guard (MenusSyncLogic) for this sheet’s dishes + Blocks notes. */
+    function priceGuardOpts_(list, forMenuId) {
+      var id = forMenuId || menuId;
+      var menu = EBMenus.menuById(id) || {};
+      return {
+        menuId: id,
+        menuKind: menu.kind || '',
+        menuName: menu.name || '',
+        meta: metaBook[id] || EBMenus.emptyMeta(),
+        sectionLayout: (typeof effectiveSectionLayout === 'function'
+          ? effectiveSectionLayout(id)
+          : ((layoutBook && layoutBook[id]) || {}))
+      };
+    }
+
+    function unpricedOnSheet_(list, forMenuId) {
+      if (!window.EBMenusSyncLogic || typeof EBMenusSyncLogic.findUnpricedDishes !== 'function') {
+        return [];
+      }
+      return EBMenusSyncLogic.findUnpricedDishes(list || dishes(), priceGuardOpts_(list, forMenuId));
+    }
+
+    function priceBlockMessage_(missing) {
+      if (window.EBMenusSyncLogic && typeof EBMenusSyncLogic.validateMenuPrices === 'function') {
+        return EBMenusSyncLogic.validateMenuPrices(
+          (missing || []).map(function (r) {
+            return { section: r.section, name: r.name, price: '' };
+          }),
+          {}
+        ).message;
+      }
+      return 'Add a price to every dish before saving, generating a PDF, or publishing.';
+    }
+
+    function showPriceBlockGate_(missing, opts) {
+      opts = opts || {};
+      var existing = document.getElementById('priceGateOverlay');
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      var overlay = document.createElement('div');
+      overlay.id = 'priceGateOverlay';
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-label', 'Prices required');
+      overlay.setAttribute('style',
+        'position:fixed;inset:0;z-index:50;background:rgba(28,22,16,.55);display:flex;align-items:center;justify-content:center;padding:24px');
+      var card = document.createElement('div');
+      card.setAttribute('style',
+        'background:#fffaf4;color:#1c1610;max-width:560px;width:100%;border-radius:16px;padding:22px 24px;box-shadow:0 18px 40px rgba(0,0,0,.25);max-height:80vh;overflow:auto');
+      var bySec = {};
+      (missing || []).forEach(function (row) {
+        var sec = row.section || '(no section)';
+        if (!bySec[sec]) bySec[sec] = [];
+        bySec[sec].push(row.name);
+      });
+      var listHtml = Object.keys(bySec).map(function (sec) {
+        return '<li><strong>' + escapeAttr(sec) + '</strong> — ' +
+          bySec[sec].map(function (n) { return escapeAttr(n); }).join(', ') + '</li>';
+      }).join('');
+      card.innerHTML =
+        '<h2 style="font-family:var(--serif);font-weight:500;font-size:22px;margin:0 0 8px">Prices needed</h2>' +
+        '<p style="margin:0 0 10px;font-size:14px;line-height:1.45">' +
+          (opts.lead || 'Publishing and print PDFs are blocked until every dish has a price.') +
+        '</p>' +
+        '<ul style="margin:0 0 16px;padding-left:1.2em;font-size:14px;line-height:1.45">' + listHtml + '</ul>' +
+        '<button type="button" class="go" id="priceGateClose" style="margin-top:4px">Back to edit</button>';
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+      function close() {
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        if (typeof opts.onClose === 'function') opts.onClose();
+      }
+      var btn = document.getElementById('priceGateClose');
+      if (btn) btn.onclick = close;
+      overlay.addEventListener('click', function (ev) {
+        if (ev.target === overlay) close();
+      });
+    }
+
+    function priceBlockBannerHtml_(missing) {
+      if (!missing || !missing.length) return '';
+      var bySec = {};
+      missing.forEach(function (row) {
+        var sec = row.section || '(no section)';
+        if (!bySec[sec]) bySec[sec] = [];
+        bySec[sec].push(row.name);
+      });
+      var html = '<div class="price-block-banner" role="status">';
+      html += '<strong>Publishing is blocked until prices are added.</strong> ';
+      html += 'Generate, Save PDF and website publish stay off until every dish has a price.';
+      html += '<ul>';
+      Object.keys(bySec).forEach(function (sec) {
+        html += '<li><strong>' + escapeAttr(sec) + '</strong> — ' +
+          bySec[sec].map(function (n) { return escapeAttr(n); }).join(', ') + '</li>';
+      });
+      html += '</ul></div>';
+      return html;
     }
 
     /** Debounced per-menu cloud save after a deliberate local edit. */
@@ -1160,6 +1295,14 @@
         }
         if (data && data.rejected) {
           cloudSyncNote = (data.message) || 'Server refused that save (near-empty or seed Main)';
+          if (data.error === 'missing_prices') {
+            showPriceBlockGate_(data.missingPrices || unpricedOnSheet_(book[targetId] || [], targetId), {
+              lead: 'Cloud save is blocked until every dish has a price. Local edits are still on this device.'
+            });
+            // Keep local edits so staff can add prices — do not reload the server book.
+            render();
+            return false;
+          }
           if (data.state) {
             applyCloudState(data.state);
             render();
@@ -2397,6 +2540,8 @@
         html += '<p class="step-lede">Upload a whole menu, or edit dishes in their section blocks. Tick which sub-menus print on this sheet, then generate. Categories, outside text and other settings stay collapsed until you need them.</p>';
       }
 
+      html += priceBlockBannerHtml_(unpricedOnSheet_(list, menuId));
+
       // Inclusion ticks stay visible — never fold these away.
       html += renderIncludeAndTipBox(menu, list);
 
@@ -3270,6 +3415,11 @@
       var showLunch = menuId !== 'lunch-club';
       var defaults = EBMenus.defaultSectionLayout();
       var menuRules = layoutFor(menuId);
+      var missingPriceIds = {};
+      unpricedOnSheet_(list, menuId).forEach(function (row) {
+        if (row && row.id) missingPriceIds[row.id] = true;
+        else if (row && row.name) missingPriceIds['name:' + row.section + ':' + row.name] = true;
+      });
       var html = '';
       var section = '';
       var open = false;
@@ -3299,9 +3449,13 @@
         }
         var editing = (mode === 'adjust' || mode === 'replace') && d.id === dishId;
         var m = EBMenus.parseMarks(d.tags);
-        html += '<div class="dish-row' + (editing ? ' is-editing' : '') + '" data-id="' + d.id + '">';
+        var needsPrice = !!(missingPriceIds[d.id] ||
+          missingPriceIds['name:' + (d.section || '') + ':' + (d.name || '')]);
+        html += '<div class="dish-row' + (editing ? ' is-editing' : '') +
+          (needsPrice ? ' dish-row-no-price' : '') + '" data-id="' + d.id + '">';
         html += '<div><div class="name">' + escapeAttr(d.name);
         if (d.price && menuId !== 'lunch-club') html += ' <span style="font-weight:500">' + escapeAttr(d.price) + '</span>';
+        if (needsPrice) html += ' <span class="price-missing-flag">No price</span>';
         html += '</div>';
         if (d.description) html += '<div class="meta">' + escapeAttr(d.description) + '</div>';
         if (d.tags) html += '<div class="tag">' + escapeAttr(d.tags) + '</div>';
@@ -4847,6 +5001,15 @@
     function generateMenuWithMakeFit_() {
       spellGatePassed_ = true;
       var result = composed();
+      var missingMakeFit = unpricedOnSheet_(result.dishes || dishes(), menuId);
+      if (missingMakeFit.length) {
+        showPriceBlockGate_(missingMakeFit, {
+          lead: 'Generate and print PDF are blocked until every dish has a price.'
+        });
+        flowStep = 1;
+        render();
+        return;
+      }
       var menu = EBMenus.menuById(menuId);
       if (menu.kind !== 'long' || !EBMenuPrint.planFluidLayout) {
         if (result && result.plan) result.plan.makeFit = true;
@@ -5003,6 +5166,16 @@
 
     function generateMenu() {
       var result = composed();
+      // Prices first — never open arrange/print with priceless dishes.
+      var missingPrices = unpricedOnSheet_(result.dishes || dishes(), menuId);
+      if (missingPrices.length) {
+        showPriceBlockGate_(missingPrices, {
+          lead: 'Generate and print PDF are blocked until every dish has a price.'
+        });
+        flowStep = 1;
+        render();
+        return;
+      }
       // Overflow cannot print — spell runs on the next successful Generate.
       if (result.plan.fit === 'over') {
         showOverflowGate_(result);
@@ -5192,6 +5365,19 @@
       }
       spellGatePassed_ = false;
       var result = composed();
+      var missingAfterSpell = unpricedOnSheet_(result.dishes || dishes(), menuId);
+      if (missingAfterSpell.length) {
+        showPriceBlockGate_(missingAfterSpell, {
+          lead: 'Generate and print PDF are blocked until every dish has a price.'
+        });
+        var btnSpell = document.getElementById('doGenerate');
+        var hintSpell = document.getElementById('doPrintHint');
+        if (btnSpell) { btnSpell.disabled = false; btnSpell.textContent = 'Generate menu'; }
+        if (hintSpell) hintSpell.disabled = false;
+        flowStep = 1;
+        render();
+        return;
+      }
       if (result.plan.fit === 'over') {
         showOverflowGate_(result);
         return;

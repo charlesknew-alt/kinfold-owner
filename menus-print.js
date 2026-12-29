@@ -5824,20 +5824,70 @@
         'window.addEventListener("beforeprint",function(){document.body.classList.add("is-printing");fitPages();});' +
         'window.addEventListener("afterprint",function(){document.body.classList.remove("is-printing");fitPages();});' +
         'window.addEventListener("resize",fitPreviewToScreen);' +
-        'var SAVE_META=' + embedJsonForScript_({
-          menuId: menu.id,
-          menuName: menu.name,
-          menuKind: menu.kind || '',
-          title: publishTitle,
-          websiteMenu: websiteMenu,
-          week: ver.week,
-          weekKey: ver.weekKey,
-          hideDate: !!ver.hideDate,
-          landscape: !!landscape
-        }) + ';' +
+        'var SAVE_META=' + embedJsonForScript_((function () {
+          // Only sections on THIS sheet — keeps price-guard accurate without
+          // embedding unused Blocks (e.g. Little Bells wording on a Sunday
+          // that never printed kids).
+          var fullLayout = (plan && plan.sectionLayout) || {};
+          var usedSecs = {};
+          (publishDishes || dishes || []).forEach(function (d) {
+            var sec = String((d && d.section) || '').trim();
+            if (sec) usedSecs[sec] = true;
+          });
+          var slimLayout = {};
+          Object.keys(usedSecs).forEach(function (sec) {
+            if (fullLayout[sec]) slimLayout[sec] = fullLayout[sec];
+          });
+          return {
+            menuId: menu.id,
+            menuName: menu.name,
+            menuKind: menu.kind || '',
+            title: publishTitle,
+            websiteMenu: websiteMenu,
+            week: ver.week,
+            weekKey: ver.weekKey,
+            hideDate: !!ver.hideDate,
+            landscape: !!landscape,
+            meta: (plan && plan.meta) || {},
+            sectionLayout: slimLayout
+          };
+        })()) + ';' +
         // Dishes on THIS preview (including drop-ins). Later edits in the
         // Menus tab must not change what a Save publishes.
         'var SAVE_DISHES=' + embedJsonForScript_(publishDishes) + ';' +
+        'function showPriceBlockInPreview_(missing){' +
+          'var old=document.getElementById("priceGateOverlay");' +
+          'if(old&&old.parentNode)old.parentNode.removeChild(old);' +
+          'var overlay=document.createElement("div");' +
+          'overlay.id="priceGateOverlay";' +
+          'overlay.setAttribute("role","dialog");' +
+          'overlay.setAttribute("style","position:fixed;inset:0;z-index:80;background:rgba(28,22,16,.55);display:flex;align-items:center;justify-content:center;padding:24px");' +
+          'var bySec={};(missing||[]).forEach(function(row){' +
+            'var sec=row.section||"(no section)";if(!bySec[sec])bySec[sec]=[];bySec[sec].push(row.name);' +
+          '});' +
+          'var lis=Object.keys(bySec).map(function(sec){' +
+            'return "<li><strong>"+String(sec).replace(/</g,"&lt;")+"</strong> — "+bySec[sec].map(function(n){return String(n).replace(/</g,"&lt;");}).join(", ")+"</li>";' +
+          '}).join("");' +
+          'var card=document.createElement("div");' +
+          'card.setAttribute("style","background:#fffaf4;color:#1c1610;max-width:560px;width:100%;border-radius:16px;padding:22px 24px;box-shadow:0 18px 40px rgba(0,0,0,.25);max-height:80vh;overflow:auto");' +
+          'card.innerHTML="<h2 style=\\"font-family:Georgia,serif;font-weight:500;font-size:22px;margin:0 0 8px\\">Prices needed</h2>"+' +
+            '"<p style=\\"margin:0 0 10px;font-size:14px;line-height:1.45\\">Saving this print PDF and publishing are blocked until every dish has a price.</p>"+' +
+            '"<ul style=\\"margin:0 0 16px;padding-left:1.2em;font-size:14px;line-height:1.45\\">"+lis+"</ul>"+' +
+            '"<button type=\\"button\\" id=\\"priceGateClose\\" style=\\"font:600 14px system-ui,sans-serif;background:#1c1610;color:#fffaf4;border:0;border-radius:10px;padding:10px 16px;cursor:pointer\\">Back to edit</button>";' +
+          'overlay.appendChild(card);document.body.appendChild(overlay);' +
+          'function close(){if(overlay.parentNode)overlay.parentNode.removeChild(overlay);}' +
+          'var btn=document.getElementById("priceGateClose");if(btn)btn.onclick=close;' +
+          'overlay.addEventListener("click",function(ev){if(ev.target===overlay)close();});' +
+        '}' +
+        'function unpricedOnThisSheet_(){' +
+          'var host=previewHost();' +
+          'var logic=host&&host.EBMenusSyncLogic;' +
+          'if(!logic||typeof logic.findUnpricedDishes!=="function")return [];' +
+          'return logic.findUnpricedDishes(SAVE_DISHES||[],{' +
+            'menuId:SAVE_META.menuId,menuKind:SAVE_META.menuKind||"",menuName:SAVE_META.menuName||"",' +
+            'meta:SAVE_META.meta||{},sectionLayout:SAVE_META.sectionLayout||{}' +
+          '});' +
+        '}' +
         // History / reopen sheets get a Print toolbar (preview itself is Save or Discard only).
         'function bindPrintButton(){' +
           'var pb=document.getElementById("printSheet");' +
@@ -5923,6 +5973,10 @@
           'if(document.body.getAttribute("data-clipped")==="1"){' +
             'alert("This sheet still clips outside the printable area. Discard and untick a drop-in, then Generate again.");' +
             'return;}' +
+          'var missingPrices=unpricedOnThisSheet_();' +
+          'if(missingPrices&&missingPrices.length){' +
+            'showPriceBlockInPreview_(missingPrices);' +
+            'return;}' +
           'var host=previewHost();' +
           'if(!host||!host.EBMenuPrint||!host.EBMenuPrint.commitPrintVersion){' +
             'alert("Keep the Menus tab open, then click Save again.");return;}' +
@@ -5959,7 +6013,8 @@
             'savedInfo.request=doPublish?{' +
               'id:saveId,menuId:SAVE_META.menuId,menuName:SAVE_META.menuName,' +
               'menuKind:SAVE_META.menuKind||"",title:SAVE_META.title||SAVE_META.menuName,' +
-              'roman:ver.roman,savedAt:new Date(saveAt).toISOString(),dishes:SAVE_DISHES' +
+              'roman:ver.roman,savedAt:new Date(saveAt).toISOString(),dishes:SAVE_DISHES,' +
+              'meta:SAVE_META.meta||{},sectionLayout:SAVE_META.sectionLayout||{}' +
             '}:null;' +
             'try{if(typeof host.EBMenusOnPrintSaved==="function"){' +
               'host.EBMenusOnPrintSaved(savedInfo);' +

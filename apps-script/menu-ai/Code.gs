@@ -2318,6 +2318,24 @@ function publishSavedMenu_(body) {
     if (!savedAt && got.entry && got.entry.generatedAt) {
       try { savedAt = new Date(Number(got.entry.generatedAt)).toISOString(); } catch (eDt) { savedAt = ''; }
     }
+    // Block website publish when any dish on the sheet still has no price.
+    // Same rules as saveMenuState_ (section shared price / course prices / MP).
+    if (typeof EBMenusSyncLogic !== 'undefined' && EBMenusSyncLogic.validateMenuPrices) {
+      var pubPriceCheck = EBMenusSyncLogic.validateMenuPrices(body.dishes || [], {
+        menuId: body.menuId || (menu && menu.id) || '',
+        menuKind: body.menuKind || body.kind || (menu && menu.kind) || '',
+        menuName: body.menuName || body.title || (menu && menu.name) || '',
+        meta: body.meta || {},
+        sectionLayout: body.sectionLayout || {}
+      });
+      if (!pubPriceCheck.ok) {
+        return finish_({
+          published: false,
+          error: pubPriceCheck.message ||
+            'Add a price to every dish before publishing to the website.'
+        });
+      }
+    }
     var payload = api.buildPublishBody({
       menu: menu,
       title: body.title || body.menuName || (got.entry && got.entry.menuName) || '',

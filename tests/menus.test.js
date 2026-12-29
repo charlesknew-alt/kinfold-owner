@@ -879,8 +879,8 @@ assert(ingestJs.indexOf('mammoth') !== -1 && ingestJs.indexOf('readDocx') !== -1
 assert(page.indexOf('.docx') !== -1 && page.indexOf('wordprocessingml') !== -1, 'upload accepts Word .docx');
 assert(page.indexOf('venue-isolation') !== -1 || page.indexOf('flow225') !== -1,
   'menus page has a cache-bust pin on script URLs');
-assert(fs.readFileSync(path.join(root, 'index.html'), 'utf8').indexOf('flow225') !== -1,
-  'hub menus link cache-bust is flow225');
+assert(fs.readFileSync(path.join(root, 'index.html'), 'utf8').indexOf('require-prices') !== -1,
+  'hub menus link cache-bust is require-prices');
 assert(page.indexOf('Make it fit is the escape hatch') !== -1 &&
   page.indexOf('always open the preview') !== -1,
   'Make it fit always opens preview (never second overflow block)');
