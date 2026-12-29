@@ -162,6 +162,114 @@
     return seedGuardMenu('main', existingDishes, incomingDishes);
   }
 
+  /**
+   * True when a dish price field is usable on its own.
+   * Accepts a non-empty numeric amount (incl. ranges like 9.95/17.95),
+   * market-price tokens (MP), or price text that contains "option".
+   * Blank / whitespace-only is not priced.
+   */
+  function dishHasUsablePrice(price) {
+    var s = String(price == null ? '' : price).replace(/\u00a0/g, ' ').trim();
+    if (!s) return false;
+    if (/^(mp|m\/p|poa)$/i.test(s)) return true;
+    if (/\bmarket\s*price\b/i.test(s)) return true;
+    if (/\boptions?\b/i.test(s)) return true;
+    // Any digit amount after stripping £ / commas (covers 8.95, 9.95/17.95, from 12).
+    var nums = s.replace(/£/g, ' ').replace(/,/g, '').match(/\d+(?:\.\d{1,2})?/);
+    return !!(nums && nums.length);
+  }
+
+  /**
+   * Section note/above/below that prices every item in that section
+   * (e.g. Little Bells “All £9.50”, sides “All at £4.95”, “£4.95 each”).
+   * A stray £ in hours/upgrade copy (FRIES UPGRADE +£2) does not count.
+   */
+  function sectionHasSharedPrice(rule) {
+    if (!rule || typeof rule !== 'object') return false;
+    var text = [rule.above, rule.note, rule.below].map(function (x) {
+      return String(x == null ? '' : x);
+    }).join('\n');
+    if (!text.trim()) return false;
+    if (/all(?:\s+below|\s+dishes|\s+items|\s+mains|\s+at)?\s*£?\s*\d/i.test(text)) {
+      return true;
+    }
+    if (/\d+(?:\.\d{1,2})?\s*each\b/i.test(text)) return true;
+    if (/(?:^|\n)\s*£\s*\d+(?:\.\d{1,2})?\s*(?:each|all)?\s*(?:\n|$)/im.test(text)) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Set / course menus where dish rows intentionally omit a unit price
+   * (party coursePrices line, Lunch Club two/three-course card).
+   */
+  function menuPricesCoveredByMeta(opts) {
+    opts = opts || {};
+    var menuId = String(opts.menuId || '').trim();
+    var kind = String(opts.menuKind || opts.kind || '').trim().toLowerCase();
+    var name = String(opts.menuName || '').trim();
+    if (menuId === 'lunch-club') return true;
+    var course = String((opts.meta && opts.meta.coursePrices) || '').trim();
+    if (!course || !/\d/.test(course)) return false;
+    if (kind === 'party' || menuId === 'party') return true;
+    if (/christmas|party|xmas/i.test(name)) return true;
+    return false;
+  }
+
+  /**
+   * Dishes that would print with no price and no allowed cover
+   * (section shared price or set-menu course prices).
+   * @return {Array<{id:string,section:string,name:string}>}
+   */
+  function findUnpricedDishes(dishes, opts) {
+    opts = opts || {};
+    if (menuPricesCoveredByMeta(opts)) return [];
+    var layout = opts.sectionLayout && typeof opts.sectionLayout === 'object'
+      ? opts.sectionLayout
+      : {};
+    var missing = [];
+    (Array.isArray(dishes) ? dishes : []).forEach(function (d) {
+      if (!d) return;
+      var name = String(d.name || '').trim();
+      if (!name) return;
+      if (dishHasUsablePrice(d.price)) return;
+      var sec = String(d.section || '').trim();
+      if (sectionHasSharedPrice(layout[sec])) return;
+      missing.push({
+        id: String(d.id || ''),
+        section: sec || '(no section)',
+        name: name
+      });
+    });
+    return missing;
+  }
+
+  /**
+   * @return {{ok:boolean, missing:Array, message:string}}
+   */
+  function validateMenuPrices(dishes, opts) {
+    var missing = findUnpricedDishes(dishes, opts);
+    if (!missing.length) {
+      return { ok: true, missing: [], message: '' };
+    }
+    var bySec = {};
+    missing.forEach(function (row) {
+      if (!bySec[row.section]) bySec[row.section] = [];
+      bySec[row.section].push(row.name);
+    });
+    var bits = Object.keys(bySec).map(function (sec) {
+      return sec + ': ' + bySec[sec].join(', ');
+    });
+    var n = missing.length;
+    return {
+      ok: false,
+      missing: missing,
+      message: 'Add a price to every dish before saving, generating a PDF, or publishing. ' +
+        (n === 1 ? 'Missing price — ' : 'Missing prices — ') + bits.join(' · ')
+    };
+  }
+
   function ensureMenuVersions_(state) {
     state = state && typeof state === 'object' ? state : {};
     var versions = state.menuVersions && typeof state.menuVersions === 'object'
@@ -409,6 +517,33 @@
       };
     }
 
+    var priceLayout = (patch.sectionLayout && typeof patch.sectionLayout === 'object')
+      ? patch.sectionLayout
+      : (state.sectionLayout[menuId] || {});
+    var priceMeta = (patch.meta && typeof patch.meta === 'object')
+      ? patch.meta
+      : (state.metaBook[menuId] || {});
+    var priceCheck = validateMenuPrices(patch.dishes, {
+      menuId: menuId,
+      menuKind: patch.menuKind || patch.kind || '',
+      menuName: patch.menuName || '',
+      meta: priceMeta,
+      sectionLayout: priceLayout
+    });
+    if (!priceCheck.ok) {
+      return {
+        ok: false,
+        rejected: true,
+        error: 'missing_prices',
+        message: priceCheck.message,
+        missingPrices: priceCheck.missing,
+        state: state,
+        version: currentVersion,
+        updatedAt: Number(state.updatedAt) || 0,
+        menuVersions: state.menuVersions
+      };
+    }
+
     state.book[menuId] = cloneJson_(patch.dishes);
     if (patch.meta && typeof patch.meta === 'object') {
       state.metaBook[menuId] = cloneJson_(patch.meta);
@@ -490,6 +625,8 @@
     var skippedSame = [];
     var skippedStale = [];
     var skippedSeed = [];
+    var skippedPrices = [];
+    var missingPriceRows = [];
     var idList = Object.keys(ids);
 
     for (var i = 0; i < idList.length; i++) {
@@ -521,6 +658,24 @@
         continue;
       }
 
+      var incomingLayout = (raw.sectionLayout && typeof raw.sectionLayout === 'object' &&
+          raw.sectionLayout[menuId])
+        ? raw.sectionLayout[menuId]
+        : (state.sectionLayout[menuId] || {});
+      var incomingMeta = (raw.metaBook && typeof raw.metaBook === 'object' && raw.metaBook[menuId])
+        ? raw.metaBook[menuId]
+        : (state.metaBook[menuId] || {});
+      var priceCheck = validateMenuPrices(incomingDishes, {
+        menuId: menuId,
+        meta: incomingMeta,
+        sectionLayout: incomingLayout
+      });
+      if (!priceCheck.ok) {
+        skippedPrices.push(menuId);
+        missingPriceRows = missingPriceRows.concat(priceCheck.missing || []);
+        continue;
+      }
+
       if (isMenuStaleForLegacy_(menuId, state, raw)) {
         skippedStale.push(menuId);
         continue;
@@ -545,8 +700,27 @@
       merged.push(menuId);
     }
 
-    // Nothing applicable: seed reject and/or stale conflict.
+    // Nothing applicable: seed reject, missing prices, and/or stale conflict.
     if (merged.length === 0) {
+      if (skippedPrices.length && !skippedStale.length && !skippedSeed.length) {
+        var priceOnly = validateMenuPrices(
+          (missingPriceRows || []).map(function (r) {
+            return { section: r.section, name: r.name, price: '' };
+          }),
+          {}
+        );
+        return {
+          ok: false,
+          rejected: true,
+          error: 'missing_prices',
+          message: priceOnly.message ||
+            ('Missing dish prices on: ' + skippedPrices.join(', ')),
+          missingPrices: missingPriceRows,
+          state: state,
+          menuVersions: state.menuVersions,
+          skippedPrices: skippedPrices
+        };
+      }
       if (skippedSeed.length && !skippedStale.length) {
         return {
           ok: false,
@@ -568,7 +742,8 @@
           state: state,
           menuVersions: state.menuVersions,
           skippedStale: skippedStale,
-          skippedSeed: skippedSeed
+          skippedSeed: skippedSeed,
+          skippedPrices: skippedPrices
         };
       }
       if (skippedSeed.length) {
@@ -580,6 +755,18 @@
           state: state,
           menuVersions: state.menuVersions,
           skippedSeed: skippedSeed
+        };
+      }
+      if (skippedPrices.length) {
+        return {
+          ok: false,
+          rejected: true,
+          error: 'missing_prices',
+          message: 'Missing dish prices on: ' + skippedPrices.join(', '),
+          missingPrices: missingPriceRows,
+          state: state,
+          menuVersions: state.menuVersions,
+          skippedPrices: skippedPrices
         };
       }
       // Identical book — treat as success no-op (old Sync may re-push same cache).
@@ -748,6 +935,11 @@
     isNearEmptyOrSeedMain: isNearEmptyOrSeedMain,
     seedGuardMenu: seedGuardMenu,
     seedGuardMain: seedGuardMain,
+    dishHasUsablePrice: dishHasUsablePrice,
+    sectionHasSharedPrice: sectionHasSharedPrice,
+    menuPricesCoveredByMeta: menuPricesCoveredByMeta,
+    findUnpricedDishes: findUnpricedDishes,
+    validateMenuPrices: validateMenuPrices,
     ensureMenuVersions: ensureMenuVersions_,
     applyMenuSave: applyMenuSave,
     applyWholeBookSave: applyWholeBookSave,
